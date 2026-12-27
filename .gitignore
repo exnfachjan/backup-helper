@@ -1,0 +1,23 @@
+# Abhängigkeiten und Build-Ergebnisse
+/.deps/
+/build/
+/dist/
+/testenv/
+
+# Backups enthalten Stream-Keys und dürfen nie ins Repository
+*.zip
+*.zip.part
+
+# Editoren und System
+/.vs/
+/.vscode/
+/.idea/
+*.user
+CMakeUserPresets.json
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Lokale Claude-Einstellungen
+/.claude/settings.local.json
+*.tar.gz

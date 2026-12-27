@@ -1,0 +1,172 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      # Tag und Version in CMakeLists.txt muessen zusammenpassen
+      - name: Version prüfen
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $v = [regex]::Match((Get-Content CMakeLists.txt -Raw), 'project\(\S+ VERSION ([\d.]+)').Groups[1].Value
+          if ("v$v" -ne $env:GITHUB_REF_NAME) { throw "Tag $env:GITHUB_REF_NAME passt nicht zu Version $v in CMakeLists.txt" }
+
+      - uses: actions/cache@v6
+        with:
+          path: .deps
+          key: deps-windows-${{ hashFiles('tools/get-deps.ps1', 'tools/make-importlibs.ps1', 'tools/importlibs/*.def') }}
+
+      - name: Bauen, testen, verpacken
+        shell: pwsh
+        run: ./build.ps1 -Package
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-windows
+          path: dist/Backup-Helper-*
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-24.04 # aeltere Basis, damit das Plugin auch dort laeuft
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/cache@v6
+        with:
+          path: .deps
+          key: deps-linux-${{ hashFiles('tools/get-deps.sh') }}
+
+      - name: Pakete installieren
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qt6-base-dev libgl-dev libsimde-dev
+
+      - name: Test-Build
+        run: |
+          bash build.sh --test-hook
+          tar -czf plugin-test.tar.gz -C dist obs-full-backup
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-test
+          path: plugin-test.tar.gz
+
+      - name: Bauen, testen, verpacken
+        run: bash build.sh --package
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-linux
+          path: dist/Backup-Helper-*
+          if-no-files-found: error
+
+  linux-obs:
+    name: linux (Test in OBS)
+    needs: linux
+    runs-on: ubuntu-26.04 # dafuer gibt es das offizielle OBS-Paket
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-test
+
+      - name: OBS installieren
+        run: |
+          curl -fsSL -o obs.deb https://github.com/obsproject/obs-studio/releases/download/33.0.3/OBS-Studio-33.0.3-Ubuntu-26.04-x86_64.deb
+          echo "5056f517efafcf720047fb3848e5c04398ddbd9caea548f5e2024ed32c97689a  obs.deb" | sha256sum -c -
+          sudo apt-get update
+          sudo apt-get install -y ./obs.deb xvfb libgl1-mesa-dri unzip
+
+      - name: Backup und Wiederherstellung in OBS
+        env:
+          DISPLAY: ':99'
+          QT_QPA_PLATFORM: xcb
+        run: |
+          Xvfb :99 -screen 0 1280x800x24 +extension GLX >/dev/null 2>&1 &
+          sleep 2
+          tar -xzf plugin-test.tar.gz
+          bash tests/e2e.sh "$PWD/obs-full-backup"
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/cache@v6
+        with:
+          path: .deps
+          key: deps-macos-${{ hashFiles('tools/get-deps.sh') }}
+
+      - name: Test-Build
+        run: bash build.sh --test-hook
+
+      - name: OBS installieren
+        run: |
+          curl -fsSL -o obs.dmg https://github.com/obsproject/obs-studio/releases/download/33.0.3/OBS-Studio-33.0.3-macOS-Apple.dmg
+          echo "92212873b6f84c54285203cac3f846590ac00dfad76b312cf266100ff5edf0c8  obs.dmg" | shasum -a 256 -c -
+          hdiutil attach -quiet -nobrowse -mountpoint /tmp/obs obs.dmg
+          ditto /tmp/obs/OBS.app /Applications/OBS.app
+          hdiutil detach -quiet /tmp/obs
+
+      - name: Backup und Wiederherstellung in OBS
+        run: bash tests/e2e.sh "$PWD/dist/obs-full-backup.plugin"
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: macos-screen
+          path: screen.png
+          if-no-files-found: ignore
+
+      - name: Bauen, testen, verpacken
+        run: bash build.sh --package
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-macos
+          path: dist/Backup-Helper-*
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [windows, linux, linux-obs, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: dist
+
+      - name: Release anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum Backup-Helper-* > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" Backup-Helper-* SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --title "Backup Helper $GITHUB_REF_NAME" --generate-notes

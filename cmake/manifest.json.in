@@ -1,0 +1,9 @@
+{
+    "display_name": "Full Backup",
+    "id": "c5b0a3c1-6a55-4f0c-9d0b-5e2f6f6d7a41",
+    "version": "@PROJECT_VERSION@",
+    "name": "obs-full-backup",
+    "description": "Backs up and restores all of OBS in one ZIP file, including media and plugins.",
+    "has_banner": false,
+    "has_icon": false
+}
